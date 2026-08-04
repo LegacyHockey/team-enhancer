@@ -263,9 +263,13 @@
     
     console.log('Set up bidirectional sorting for all columns');
 
-    // Auto-sort by PTS (most to least) on load
+    // Auto-sort by PTS (most to least) on load — skater table
     const ptsIdx = Array.from(allHeaders).findIndex(h => h.textContent.trim() === 'PTS');
     if (ptsIdx >= 0) sortTableBidirectional(table, ptsIdx, 'PTS');
+
+    // Auto-sort by MIN (most to least) on load — goalie table
+    const minIdx = Array.from(allHeaders).findIndex(h => h.textContent.trim() === 'MIN');
+    if (minIdx >= 0) sortTableBidirectional(table, minIdx, 'MIN');
   }
   
   function sortTableBidirectional(table, columnIndex, headerText) {
