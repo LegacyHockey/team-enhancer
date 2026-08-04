@@ -262,6 +262,10 @@
     });
     
     console.log('Set up bidirectional sorting for all columns');
+
+    // Auto-sort by PTS (most to least) on load
+    const ptsIdx = Array.from(allHeaders).findIndex(h => h.textContent.trim() === 'PTS');
+    if (ptsIdx >= 0) sortTableBidirectional(table, ptsIdx, 'PTS');
   }
   
   function sortTableBidirectional(table, columnIndex, headerText) {
