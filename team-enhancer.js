@@ -1,74 +1,80 @@
 (function(){
   'use strict';
   
-  const CACHE_DURATION = 7 * 24 * 60 * 60 * 1000; // 7 days
+  const CACHE_DURATION = 24 * 60 * 60 * 1000; // 1 day (rosters change in-season)
+  const CACHE_PREFIX = 'lhTeamRoster_v2_';       // new key: ignores old caches that saved empty rosters
   
+  // Browser storage can be full or blocked (Safari especially); never let that stop the tables.
+  function cacheRead(key) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return null;
+      const c = JSON.parse(raw);
+      if (!c || !c.data || Date.now() - c.timestamp >= CACHE_DURATION) return null;
+      if (Object.keys(c.data).length === 0) return null; // empty = failed lookup, not data
+      return c.data;
+    } catch (e) { return null; }
+  }
+  function cacheWrite(key, data) {
+    if (!data || Object.keys(data).length === 0) return; // never remember a failed/empty lookup
+    try {
+      localStorage.setItem(key, JSON.stringify({ data: data, timestamp: Date.now() }));
+    } catch (e) {
+      console.warn('Team Enhancer: could not cache roster:', e.message);
+    }
+  }
+  function statTables() {
+    return Array.from(document.querySelectorAll('table')).filter(table => {
+      const headers = Array.from(table.querySelectorAll('thead th')).map(h => h.textContent.trim());
+      return headers.includes('#') && headers.includes('Name');
+    });
+  }
+  
+  let running = false;
+  let failures = 0;
   async function enhanceTeamStats() {
+    if (running || failures >= 2) return;
     const url = location.href;
     const teamMatch = url.match(/team_instance\/(\d+)/);
     const seasonMatch = url.match(/subseason=(\d+)/);
     
     if (!teamMatch || !seasonMatch) return;
     
-    const teamInstanceId = teamMatch[1];
-    const season = seasonMatch[1];
+    const tables = statTables().filter(t => !t.hasAttribute('data-team-enhanced'));
+    if (tables.length === 0) return;
     
-    // Use team-specific cache key to avoid mixing rosters from different teams
-    const cacheKey = `team_roster_${teamInstanceId}_${season}`;
-    
-    let playerData;
-    const cached = localStorage.getItem(cacheKey);
-    
-    if (cached) {
-      const parsedCache = JSON.parse(cached);
+    running = true;
+    try {
+      const teamInstanceId = teamMatch[1];
+      const season = seasonMatch[1];
+      const cacheKey = CACHE_PREFIX + teamInstanceId + '_' + season;
       
-      // Check if cache is in old format - if so, clear it
-      const sampleKey = Object.keys(parsedCache.data || {})[0];
-      const isOldFormat = sampleKey && !sampleKey.includes('_');
-      
-      if (isOldFormat) {
-        console.log('Old cache format detected, clearing and refetching');
-        localStorage.removeItem(cacheKey);
-        playerData = await fetchRosterData(season);
-        localStorage.setItem(cacheKey, JSON.stringify({
-          data: playerData,
-          timestamp: Date.now()
-        }));
-      } else if (Date.now() - parsedCache.timestamp < CACHE_DURATION) {
-        console.log('Using cached roster data for team', teamInstanceId);
-        playerData = parsedCache.data;
-        console.log('Sample cache keys:', Object.keys(playerData).slice(0, 3));
+      let playerData = cacheRead(cacheKey);
+      if (playerData) {
+        console.log('Team Enhancer: using cached roster for team', teamInstanceId);
       } else {
-        console.log('Cache expired, fetching fresh data');
+        console.log('Team Enhancer: fetching roster data');
         playerData = await fetchRosterData(season);
-        localStorage.setItem(cacheKey, JSON.stringify({
-          data: playerData,
-          timestamp: Date.now()
-        }));
+        cacheWrite(cacheKey, playerData);
       }
-    } else {
-      console.log('No cache, fetching roster data');
-      playerData = await fetchRosterData(season);
-      localStorage.setItem(cacheKey, JSON.stringify({
-        data: playerData,
-        timestamp: Date.now()
-      }));
-    }
-    
-    if (!playerData || Object.keys(playerData).length === 0) {
-      console.log('No roster data available');
-      return;
-    }
-    
-    console.log('Roster data loaded:', Object.keys(playerData).length, 'players');
-    
-    // Enhance all stat tables
-    document.querySelectorAll('table').forEach(table => {
-      const headers = Array.from(table.querySelectorAll('thead th')).map(h => h.textContent.trim());
-      if (headers.includes('#') && headers.includes('Name')) {
+      
+      if (!playerData || Object.keys(playerData).length === 0) {
+        failures++;
+        console.log('Team Enhancer: no roster data available (will not be cached; reload to retry)');
+        return;
+      }
+      
+      console.log('Team Enhancer: roster loaded,', Object.keys(playerData).length, 'players');
+      
+      tables.forEach(table => {
         enhanceTable(table, playerData);
-      }
-    });
+        table.setAttribute('data-team-enhanced', 'true');
+      });
+    } catch (e) {
+      console.error('Team Enhancer error:', e);
+    } finally {
+      running = false;
+    }
   }
   
   async function fetchRosterData(season) {
@@ -94,7 +100,7 @@
         if (teamPageLink) {
           const teamIdMatch = teamPageLink.href.match(/page\/show\/(\d+)/);
           if (teamIdMatch) {
-            rosterUrl = `https://www.legacy.hockey/roster/show/${teamIdMatch[1]}?subseason=${season}`;
+            rosterUrl = `/roster/show/${teamIdMatch[1]}?subseason=${season}`;
           }
         }
       }
@@ -105,10 +111,19 @@
       return {};
     }
     
+    // Same-site relative address, so www / no-www never makes it a cross-site request
+    try {
+      const u = new URL(rosterUrl, location.href);
+      rosterUrl = u.pathname + u.search;
+    } catch (e) {}
+    
     console.log('Fetching roster from:', rosterUrl);
     
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 10000);
     try {
-      const response = await fetch(rosterUrl);
+      const response = await fetch(rosterUrl, { signal: controller.signal, credentials: 'same-origin' });
+      clearTimeout(timer);
       if (!response.ok) {
         console.log('Roster fetch failed:', response.status);
         return {};
@@ -146,6 +161,7 @@
       console.log('Parsed roster:', Object.keys(playerMap).length, 'players');
       return playerMap;
     } catch (error) {
+      clearTimeout(timer);
       console.error('Error fetching roster:', error);
       return {};
     }
@@ -352,11 +368,30 @@
     rows.forEach(row => tbody.appendChild(row));
   }
   
-  // Initialize
+  // Clear the old-format saved rosters (some were saved empty and blocked the tables for 7 days)
+  try {
+    const old = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && /^team_roster_\d+_\d+$/.test(k)) old.push(k);
+    }
+    old.forEach(k => localStorage.removeItem(k));
+  } catch (e) {}
+  
+  // Initialize: try now, then keep checking for ~15s in case the tables arrive late
+  // or SportsEngine swaps them in after load.
+  function init() {
+    enhanceTeamStats();
+    let tries = 0;
+    const iv = setInterval(() => {
+      enhanceTeamStats();
+      if (++tries >= 15) clearInterval(iv);
+    }, 1000);
+  }
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', () => setTimeout(enhanceTeamStats, 1500));
+    document.addEventListener('DOMContentLoaded', init);
   } else {
-    setTimeout(enhanceTeamStats, 1500);
+    init();
   }
   
 })();
