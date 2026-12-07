@@ -1,5 +1,10 @@
 (function(){
   'use strict';
+
+  // Older Safari (before 13.1) can't read optional chaining, so these helpers stand in for it.
+  function txt(el) { return el && el.textContent ? el.textContent.trim() : ''; }
+  function find(el, sel) { return el ? el.querySelector(sel) : null; }
+  function hrefMatch(a, re) { return a && a.href ? a.href.match(re) : null; }
   
   const CACHE_DURATION = 24 * 60 * 60 * 1000; // 1 day (rosters change in-season)
   const CACHE_PREFIX = 'lhTeamRoster_v2_';       // new key: ignores old caches that saved empty rosters
@@ -119,10 +124,13 @@
     
     console.log('Fetching roster from:', rosterUrl);
     
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 10000);
+    // AbortController (request time limit) only exists in Safari 12.1+; skip the limit on older browsers
+    const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 10000) : null;
     try {
-      const response = await fetch(rosterUrl, { signal: controller.signal, credentials: 'same-origin' });
+      const opts = { credentials: 'same-origin' };
+      if (controller) opts.signal = controller.signal;
+      const response = await fetch(rosterUrl, opts);
       clearTimeout(timer);
       if (!response.ok) {
         console.log('Roster fetch failed:', response.status);
@@ -137,11 +145,11 @@
       doc.querySelectorAll('table tbody tr').forEach(row => {
         const cells = row.querySelectorAll('td');
         if (cells.length >= 5) {
-          const number = cells[0]?.textContent?.trim();
-          const nameLink = cells[2]?.querySelector('a');
-          const playerName = nameLink?.textContent?.trim();
-          const position = cells[3]?.textContent?.trim();
-          const grade = cells[4]?.textContent?.trim();
+          const number = txt(cells[0]);
+          const nameLink = find(cells[2], 'a');
+          const playerName = txt(nameLink);
+          const position = txt(cells[3]);
+          const grade = txt(cells[4]);
           
           if (number && playerName && number !== 'MGR') {
             // Create a normalized key for matching
@@ -221,10 +229,10 @@
       const cells = row.querySelectorAll('td');
       if (cells.length === 0) return;
       
-      const number = cells[numberIndex]?.textContent?.trim();
+      const number = txt(cells[numberIndex]);
       const nameCell = cells[nameIndex];
-      const nameLink = nameCell?.querySelector('a');
-      const playerName = nameLink?.textContent?.trim() || nameCell?.textContent?.trim();
+      const nameLink = find(nameCell, 'a');
+      const playerName = txt(nameLink) || txt(nameCell);
       
       let position = '';
       let grade = '';
@@ -316,15 +324,15 @@
     // Determine if this is a numeric column
     const isNumeric = rows.some(row => {
       const cell = row.querySelectorAll('td')[columnIndex];
-      const text = cell?.textContent?.trim() || '';
+      const text = txt(cell);
       return text && !isNaN(parseFloat(text.replace(/,/g, '')));
     });
     
     rows.sort((a, b) => {
       const aCell = a.querySelectorAll('td')[columnIndex];
       const bCell = b.querySelectorAll('td')[columnIndex];
-      const aVal = aCell?.textContent?.trim() || '';
-      const bVal = bCell?.textContent?.trim() || '';
+      const aVal = txt(aCell);
+      const bVal = txt(bCell);
       
       let comparison;
       
@@ -355,8 +363,8 @@
     table.dataset[`sort${columnIndex}`] = direction;
     
     rows.sort((a, b) => {
-      const aVal = a.querySelectorAll('td')[columnIndex]?.textContent?.trim() || '';
-      const bVal = b.querySelectorAll('td')[columnIndex]?.textContent?.trim() || '';
+      const aVal = txt(a.querySelectorAll('td')[columnIndex]);
+      const bVal = txt(b.querySelectorAll('td')[columnIndex]);
       
       if (direction === 'asc') {
         return aVal.localeCompare(bVal);
